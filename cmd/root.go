@@ -52,7 +52,7 @@ func NewRoot(cxt context.Context) (cmd *cobra.Command) {
 	for _, c := range cmd.Commands() {
 		registerFlagCompletionFunc(c, "provider", ArrayCompletion(ProviderGitHub, ProviderGitee))
 		registerFlagCompletionFunc(c, "os", ArrayCompletion("window", "linux", "darwin"))
-		registerFlagCompletionFunc(c, "arch", ArrayCompletion("amd64", "arm64"))
+		registerFlagCompletionFunc(c, "arch", ArrayCompletion("amd64", "arm64", "armv6", "armv7", "386"))
 		registerFlagCompletionFunc(c, "format", ArrayCompletion("tar.gz", "zip", "msi"))
 	}
 	return

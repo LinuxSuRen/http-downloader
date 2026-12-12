@@ -11,7 +11,6 @@ import (
 	sysos "os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"text/template"
@@ -42,7 +41,7 @@ func (o *Installer) CheckDepAndInstall(tools map[string]string) (err error) {
 		o.OS = o.Execer.OS()
 	}
 	if o.Arch == "" {
-		o.Arch = o.Execer.Arch()
+		o.Arch = common.GetArch()
 	}
 	if o.TargetDirectory == "" {
 		o.TargetDirectory = "/usr/local/bin"
@@ -208,12 +207,12 @@ func (o *Installer) ProviderURLParse(path string, acceptPreRelease bool) (packag
 		var data []byte
 		if data, err = sysos.ReadFile(matchedFile); err == nil {
 			cfg := HDConfig{}
-			if !IsSupport(cfg) {
-				err = fmt.Errorf("not support this platform, os: %s, arch: %s", o.OS, o.Arch)
-				return
-			}
-
 			if err = yaml.Unmarshal(data, &cfg); err == nil {
+				if !IsSupport(cfg, o.OS, o.Arch) {
+					err = fmt.Errorf("not support this platform, os: %s, arch: %s", o.OS, o.Arch)
+					return
+				}
+
 				hdPkg := &HDPackage{
 					Name:             o.Name,
 					Version:          version,
@@ -357,32 +356,37 @@ func getVersionOrDefault(version string, defaultVer string) (target string) {
 	return
 }
 
-// IsSupport checks if support
-func IsSupport(cfg HDConfig) bool {
-	var osSupport, archSupport bool
+// IsSupport checks if the package config supports the target platform
+func IsSupport(cfg HDConfig, targetOS, targetArch string) bool {
+	return supportOS(cfg.SupportOS, targetOS) && supportArch(cfg.SupportArch, targetArch)
+}
 
-	if len(cfg.SupportOS) > 0 {
-		for _, item := range cfg.SupportOS {
-			if runtime.GOOS == item {
-				osSupport = true
-				break
-			}
-		}
-	} else {
-		osSupport = true
+func supportOS(list []string, target string) bool {
+	if len(list) == 0 {
+		return true
 	}
+	for _, item := range list {
+		if strings.EqualFold(item, target) {
+			return true
+		}
+	}
+	return false
+}
 
-	if len(cfg.SupportArch) > 0 {
-		for _, item := range cfg.SupportArch {
-			if runtime.GOARCH == item {
-				archSupport = true
-				break
-			}
-		}
-	} else {
-		archSupport = true
+func supportArch(list []string, target string) bool {
+	if len(list) == 0 {
+		return true
 	}
-	return osSupport && archSupport
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+		// the plain arm stands for all of the 32-bit ARM generations
+		if item == "arm" && strings.HasPrefix(target, "armv") {
+			return true
+		}
+	}
+	return false
 }
 
 func renderTemplate(text string, hdPkg *HDPackage) (result string, err error) {

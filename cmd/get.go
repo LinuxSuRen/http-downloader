@@ -244,7 +244,8 @@ func (o *downloadOption) preRunE(cmd *cobra.Command, args []string) (err error) 
 
 func (o *downloadOption) addPlatformFlags(flags *pflag.FlagSet) {
 	flags.StringVarP(&o.OS, "os", "", runtime.GOOS, "The OS of target binary file")
-	flags.StringVarP(&o.Arch, "arch", "", runtime.GOARCH, "The arch of target binary file")
+	flags.StringVarP(&o.Arch, "arch", "", common.GetArch(),
+		"The arch of target binary file, for instance: amd64, arm64, armv6, armv7")
 }
 
 func findAnchor(n *html.Node) (items []string) {

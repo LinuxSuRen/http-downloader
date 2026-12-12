@@ -744,7 +744,7 @@ func (s *webServer) newInstallOption() *installOption {
 		execer:         s.execer,
 	}
 	opt.OS = runtime.GOOS
-	opt.Arch = runtime.GOARCH
+	opt.Arch = common.GetArch()
 	opt.Timeout = 15 * time.Minute
 	opt.MaxAttempts = 10
 	opt.ShowProgress = false
