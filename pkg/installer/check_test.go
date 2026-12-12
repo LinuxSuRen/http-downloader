@@ -10,6 +10,7 @@ import (
 
 	"github.com/h2non/gock"
 	fakeruntime "github.com/linuxsuren/go-fake-runtime"
+	"github.com/mitchellh/go-homedir"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -441,30 +442,109 @@ func TestCheckDepAndInstall(t *testing.T) {
 	assert.Nil(t, err)
 }
 
-func TestIsSupport(t *testing.T) {
-	type args struct {
-		cfg HDConfig
-	}
+func TestProviderURLParseARMArch(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	homedir.Reset()
+	defer homedir.Reset()
+
+	configDir := path.Join(home, ".config", "hd-home", "config", "armorg")
+	assert.Nil(t, os.MkdirAll(configDir, 0755))
+	assert.Nil(t, os.WriteFile(path.Join(configDir, "armrepo.yml"), []byte(`filename: "{{.Name}}-{{.VersionNum}}-{{.OS}}-{{.Arch}}"
+binary: armrepo
+tar: true
+replacements:
+  arm: armv7
+`), 0644))
+
 	tests := []struct {
-		name string
-		args args
-		want bool
+		name       string
+		arch       string
+		expectArch string
+	}{
+		{
+			// a replacement for the plain arm must not upgrade an ARMv6
+			// device to an ARMv7 asset which crashes with Illegal instruction
+			name:       "the detected armv6 does not match the arm replacement",
+			arch:       "armv6",
+			expectArch: "armv6",
+		},
+		{
+			name:       "an explicit arm arch still takes the replacement",
+			arch:       "arm",
+			expectArch: "armv7",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			is := &Installer{
+				OS:   "linux",
+				Arch: tt.arch,
+				Package: &HDConfig{FormatOverrides: PackagingFormat{
+					Linux: "tar.gz",
+				}},
+			}
+			packageURL, err := is.ProviderURLParse("armorg/armrepo@v0.1.0", false)
+			assert.Nil(t, err)
+			assert.Equal(t, fmt.Sprintf(
+				"https://github.com/armorg/armrepo/releases/download/v0.1.0/armrepo-0.1.0-linux-%s.tar.gz",
+				tt.expectArch), packageURL)
+		})
+	}
+}
+
+func TestIsSupport(t *testing.T) {
+	tests := []struct {
+		name       string
+		cfg        HDConfig
+		targetOS   string
+		targetArch string
+		want       bool
 	}{{
 		name: "support case",
-		args: args{
-			cfg: HDConfig{
-				SupportOS:   []string{runtime.GOOS},
-				SupportArch: []string{runtime.GOARCH},
-			},
+		cfg: HDConfig{
+			SupportOS:   []string{runtime.GOOS},
+			SupportArch: []string{runtime.GOARCH},
 		},
-		want: true,
+		targetOS:   runtime.GOOS,
+		targetArch: runtime.GOARCH,
+		want:       true,
 	}, {
-		name: "not os and arch setting",
-		want: true,
+		name:       "not os and arch setting",
+		targetOS:   runtime.GOOS,
+		targetArch: runtime.GOARCH,
+		want:       true,
+	}, {
+		name: "plain arm covers the 32-bit ARM generations",
+		cfg: HDConfig{
+			SupportOS:   []string{"linux"},
+			SupportArch: []string{"arm"},
+		},
+		targetOS:   "linux",
+		targetArch: "armv6",
+		want:       true,
+	}, {
+		name: "armv6 device is not an armv7 one",
+		cfg: HDConfig{
+			SupportArch: []string{"armv7"},
+		},
+		targetOS:   "linux",
+		targetArch: "armv6",
+		want:       false,
+	}, {
+		name: "unsupported os",
+		cfg: HDConfig{
+			SupportOS: []string{"darwin"},
+		},
+		targetOS:   "linux",
+		targetArch: "armv6",
+		want:       false,
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equalf(t, tt.want, IsSupport(tt.args.cfg), "IsSupport(%v)", tt.args.cfg)
+			assert.Equalf(t, tt.want, IsSupport(tt.cfg, tt.targetOS, tt.targetArch),
+				"IsSupport(%v, %s, %s)", tt.cfg, tt.targetOS, tt.targetArch)
 		})
 	}
 }
