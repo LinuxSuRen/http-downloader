@@ -116,7 +116,7 @@ Then open http://127.0.0.1:8080, you can:
 
 The install/upgrade logs are streamed into the page.
 
-Use `--port` to change the port and `--listen` to change the binding address. The server binds to 127.0.0.1 by default; it has no authentication and it can install, remove and launch programs on this machine, please do not expose it to an untrusted network.
+Use `--port` to change the port and `--listen` to change the binding address. If the port is already in use, the server moves to the next free one automatically, up to ten ports, and prints the address it actually listens on. The server binds to 127.0.0.1 by default; it has no authentication and it can install, remove and launch programs on this machine, please do not expose it to an untrusted network.
 
 ## Use multi-stage builds
 Do you want to download tools in the Docker builds? It's pretty easy. Please see the following example:

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -635,4 +636,54 @@ func homedirHome(t *testing.T) string {
 	home, err := homedir.Dir()
 	assert.NoError(t, err)
 	return home
+}
+
+// occupyTCPPort binds a local port and returns it together with the listener
+// which keeps the port taken until the test ends
+func occupyTCPPort(t *testing.T) (int, net.Listener) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	assert.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	return listener.Addr().(*net.TCPAddr).Port, listener
+}
+
+func TestListenWithDrift(t *testing.T) {
+	port, _ := occupyTCPPort(t)
+
+	listener, actual, err := listenWithDrift("127.0.0.1", port, webPortDrift)
+	assert.NoError(t, err)
+	assert.NotNil(t, listener)
+	t.Cleanup(func() { _ = listener.Close() })
+	// the occupied port is skipped, the console moves up within the window
+	assert.Greater(t, actual, port)
+	assert.LessOrEqual(t, actual, port+webPortDrift-1)
+	assert.Equal(t, actual, listener.Addr().(*net.TCPAddr).Port)
+}
+
+func TestListenWithDriftExhausted(t *testing.T) {
+	port, _ := occupyTCPPort(t)
+
+	listener, actual, err := listenWithDrift("127.0.0.1", port, 1)
+	assert.Nil(t, listener)
+	assert.Zero(t, actual)
+	assert.ErrorContains(t, err, "all in use")
+}
+
+// a port of 0 asks the system for a free port, it must not drift into a
+// well known port when the system allocation fails
+func TestListenWithDriftRandomPort(t *testing.T) {
+	listener, actual, err := listenWithDrift("127.0.0.1", 0, webPortDrift)
+	assert.NoError(t, err)
+	assert.NotNil(t, listener)
+	t.Cleanup(func() { _ = listener.Close() })
+	assert.Greater(t, actual, 0)
+	assert.Equal(t, actual, listener.Addr().(*net.TCPAddr).Port)
+}
+
+func TestListenWithDriftInvalidPort(t *testing.T) {
+	listener, actual, err := listenWithDrift("127.0.0.1", 65536, webPortDrift)
+	assert.Nil(t, listener)
+	assert.Zero(t, actual)
+	assert.ErrorContains(t, err, "invalid port")
 }
