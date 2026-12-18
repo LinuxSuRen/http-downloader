@@ -64,6 +64,11 @@ func (o *webOption) runE(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return err
 	}
+	return o.serve(cmd, listener, port)
+}
+
+// serve announces the console and serves it on the bound listener
+func (o *webOption) serve(cmd *cobra.Command, listener net.Listener, port int) (err error) {
 	if o.Port != 0 && port != o.Port {
 		cmd.Printf("port %d is in use, moved to port %d\n", o.Port, port)
 	}
@@ -76,7 +81,25 @@ func (o *webOption) runE(cmd *cobra.Command, args []string) (err error) {
 		Handler:           o.server.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	err = server.Serve(listener)
+	return server.Serve(listener)
+}
+
+// portRange returns the consecutive ports to try starting at port. A port of
+// 0 asks the system for a free port, so it stays the only candidate.
+func portRange(port, attempts int) (ports []int) {
+	if port == 0 {
+		return []int{0}
+	}
+	if attempts < 1 {
+		attempts = 1
+	}
+	last := port + attempts - 1
+	if last > 65535 {
+		last = 65535
+	}
+	for candidate := port; candidate <= last; candidate++ {
+		ports = append(ports, candidate)
+	}
 	return
 }
 
@@ -88,23 +111,19 @@ func listenWithDrift(host string, port, attempts int) (listener net.Listener, ac
 	if port < 0 || port > 65535 {
 		return nil, 0, fmt.Errorf("invalid port %d, it must be between 0 and 65535", port)
 	}
-	last := port + attempts - 1
-	if port == 0 {
-		last = 0
-	} else if last > 65535 {
-		last = 65535
-	}
-	for candidate := port; candidate <= last; candidate++ {
+	ports := portRange(port, attempts)
+	for _, candidate := range ports {
 		listener, err = net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(candidate)))
 		if err == nil {
 			return listener, listener.Addr().(*net.TCPAddr).Port, nil
 		}
-		// a nil error above guarantees that the address is a TCP one
+		// an address in use is the only error which moves to the next port
 		if !errors.Is(err, syscall.EADDRINUSE) {
 			return nil, 0, err
 		}
 	}
-	return nil, 0, fmt.Errorf("ports %d to %d are all in use, please pick another one with --port", port, last)
+	return nil, 0, fmt.Errorf("ports %d to %d are all in use, please pick another one with --port",
+		ports[0], ports[len(ports)-1])
 }
 
 // toolItem is the API view of an installed tool

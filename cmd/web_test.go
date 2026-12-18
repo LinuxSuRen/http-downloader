@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/linuxsuren/http-downloader/pkg/installer"
 	"github.com/mitchellh/go-homedir"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -686,4 +688,66 @@ func TestListenWithDriftInvalidPort(t *testing.T) {
 	assert.Nil(t, listener)
 	assert.Zero(t, actual)
 	assert.ErrorContains(t, err, "invalid port")
+}
+
+func TestPortRange(t *testing.T) {
+	assert.Equal(t, []int{8080, 8081, 8082}, portRange(8080, 3))
+	// port 0 is the only candidate, the system picks the real one
+	assert.Equal(t, []int{0}, portRange(0, 10))
+	// the range stops at the highest valid port
+	assert.Equal(t, []int{65534, 65535}, portRange(65534, 10))
+	assert.Equal(t, []int{65535}, portRange(65535, 10))
+	// at least one candidate is always tried
+	assert.Equal(t, []int{8080}, portRange(8080, 0))
+}
+
+// an address which cannot be bound must fail without drifting
+func TestListenWithDriftListenError(t *testing.T) {
+	listener, actual, err := listenWithDrift("192.0.2.1", 8080, webPortDrift)
+	assert.Nil(t, listener)
+	assert.Zero(t, actual)
+	assert.Error(t, err)
+	assert.NotContains(t, err.Error(), "all in use")
+}
+
+func TestWebOptionRunEInvalidPort(t *testing.T) {
+	opt := &webOption{
+		Listen: "127.0.0.1",
+		Port:   70000,
+		server: newWebServer(context.Background()),
+	}
+	err := opt.runE(&cobra.Command{}, nil)
+	assert.ErrorContains(t, err, "invalid port")
+}
+
+func TestWebOptionServe(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	assert.NoError(t, err)
+	port := listener.Addr().(*net.TCPAddr).Port
+	opt := &webOption{
+		Port:   port - 1,
+		server: newWebServer(context.Background()),
+	}
+	cmd := &cobra.Command{}
+	output := &bytes.Buffer{}
+	cmd.SetOut(output)
+
+	done := make(chan error, 1)
+	go func() { done <- opt.serve(cmd, listener, port) }()
+
+	url := fmt.Sprintf("http://127.0.0.1:%d/", port)
+	assert.Eventually(t, func() bool {
+		resp, getErr := http.Get(url)
+		if getErr != nil {
+			return false
+		}
+		defer func() { _ = resp.Body.Close() }()
+		return resp.StatusCode == http.StatusOK
+	}, 5*time.Second, 50*time.Millisecond)
+
+	assert.NoError(t, listener.Close())
+	assert.Error(t, <-done)
+	assert.Contains(t, output.String(), fmt.Sprintf("port %d is in use, moved to port %d", opt.Port, port))
+	assert.Contains(t, output.String(), fmt.Sprintf("http://127.0.0.1:%d", port))
+	assert.Equal(t, port, opt.server.selfPort)
 }
