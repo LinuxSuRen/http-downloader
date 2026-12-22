@@ -3,6 +3,7 @@ package systemd
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -33,6 +34,9 @@ func TestEscapeArg(t *testing.T) {
 	assert.Equal(t, `"100%%"`, escapeArg("100%"))
 	assert.Equal(t, `"a\"b"`, escapeArg(`a"b`))
 	assert.Equal(t, `"a\\b"`, escapeArg(`a\b`))
+	assert.Equal(t, `"a\tb"`, escapeArg("a\tb"))
+	assert.Equal(t, `"a\nb"`, escapeArg("a\nb"))
+	assert.Equal(t, `"a\rb"`, escapeArg("a\rb"))
 }
 
 func TestEscapeSpecifiers(t *testing.T) {
@@ -107,6 +111,72 @@ func TestRemoveUser(t *testing.T) {
 func TestRemoveSystemUsesSudo(t *testing.T) {
 	manager := NewManager(&fakeruntime.FakeExecer{}, ScopeSystem)
 	assert.NoError(t, manager.Remove("jcli"))
+}
+
+// the system scope writes the unit through a temp file and sudo, none of
+// which touches /etc when the execer is faked
+func TestInstallSystem(t *testing.T) {
+	manager := NewManager(&fakeruntime.FakeExecer{}, ScopeSystem)
+	err := manager.Install(Config{Name: "jcli", Binary: "/usr/local/bin/jcli", Args: []string{"server"}})
+	assert.NoError(t, err)
+}
+
+// the lifecycle commands forward to systemctl, a fake execer returns no
+// error so every verb succeeds
+func TestLifecycleCommands(t *testing.T) {
+	manager := NewManager(&fakeruntime.FakeExecer{}, ScopeUser)
+	assert.NoError(t, manager.Start("jcli"))
+	assert.NoError(t, manager.Stop("jcli"))
+	assert.NoError(t, manager.Restart("jcli"))
+	assert.NoError(t, manager.Enable("jcli"))
+	assert.NoError(t, manager.Disable("jcli"))
+}
+
+func TestStateQueries(t *testing.T) {
+	// a nil error means the queried state is true
+	active, err := NewManager(&fakeruntime.FakeExecer{}, ScopeUser).IsActive("jcli")
+	assert.NoError(t, err)
+	assert.True(t, active)
+
+	enabled, err := NewManager(&fakeruntime.FakeExecer{}, ScopeUser).IsEnabled("jcli")
+	assert.NoError(t, err)
+	assert.True(t, enabled)
+}
+
+// a non-zero exit of systemctl means the queried state is false, not an
+// error, which is what is-active returns for an inactive unit
+func TestStateQueriesInactive(t *testing.T) {
+	exitErr := exec.Command("false").Run()
+	manager := NewManager(&fakeruntime.FakeExecer{ExpectError: exitErr}, ScopeUser)
+
+	active, err := manager.IsActive("jcli")
+	assert.NoError(t, err)
+	assert.False(t, active)
+
+	enabled, err := manager.IsEnabled("jcli")
+	assert.NoError(t, err)
+	assert.False(t, enabled)
+}
+
+// a failure to run systemctl at all surfaces as an error
+func TestStateQueriesUnavailable(t *testing.T) {
+	manager := NewManager(&fakeruntime.FakeExecer{ExpectError: errors.New("no systemctl")}, ScopeUser)
+	_, err := manager.IsActive("jcli")
+	assert.Error(t, err)
+}
+
+func TestStatusAndStatusText(t *testing.T) {
+	setTestHome(t)
+	manager := NewManager(&fakeruntime.FakeExecer{}, ScopeUser)
+
+	status, err := manager.Status("jcli")
+	assert.NoError(t, err)
+	assert.Equal(t, "hd-jcli.service", status.Unit)
+	assert.False(t, status.Installed)
+	assert.True(t, status.Active)
+	assert.True(t, status.Enabled)
+
+	assert.NoError(t, manager.StatusText("jcli"))
 }
 
 func TestExitCode(t *testing.T) {
