@@ -98,6 +98,19 @@ hd upgrade
 hd upgrade jcli
 ```
 
+Run an installed tool as a systemd service, the unit lives in the user
+manager by default (`~/.config/systemd/user/hd-<tool>.service`, no sudo):
+
+```shell
+hd service add jcli --command "server --port 8080"
+hd service status jcli
+hd service remove jcli
+```
+
+The `--command` is saved as the launch command and reused when the tool
+starts from the web console. Add `--system` to install into
+`/etc/systemd/system` with sudo.
+
 ## Web console
 Use the browser as the central entry of your tools:
 

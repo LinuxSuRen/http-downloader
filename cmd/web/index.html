@@ -70,7 +70,8 @@
   .muted { color: var(--muted); font-size: 12px; }
   dialog { border: 1px solid var(--border); border-radius: 8px; padding: 18px; width: min(460px, 92vw); }
   dialog::backdrop { background: rgba(15, 23, 42, .35); }
-  dialog #cmd-input { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 14px; margin: 10px 0 14px; }
+  dialog #cmd-input, dialog #service-command { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 14px; margin: 10px 0 14px; }
+  dialog #service-scope { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; background: #fff; }
   dialog pre { background: #f6f7f9; border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-size: 12px; font-family: ui-monospace, Menlo, Consolas, monospace; overflow-x: auto; margin: 10px 0 14px; text-align: left; }
   .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 </style>
@@ -165,6 +166,29 @@
     </div>
   </form>
 </dialog>
+<dialog id="service-dialog">
+  <form method="dialog">
+    <strong id="service-dialog-title">Service</strong>
+    <p class="hint" style="margin:8px 0 0;">Run this tool as a systemd service. The command and arguments below become the service start command and are also saved for the plain Start action.</p>
+    <div style="margin:10px 0 0; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+      <label for="service-scope" style="font-size:13px;">Scope</label>
+      <select id="service-scope">
+        <option value="user">user · no sudo</option>
+        <option value="system">system · sudo</option>
+      </select>
+      <span id="service-status" class="status"></span>
+    </div>
+    <input type="text" id="service-command" placeholder="e.g. server --port 8080">
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="service-cancel">Cancel</button>
+      <button type="button" class="btn danger" id="service-remove">Remove</button>
+      <button type="button" class="btn" id="service-stop">Stop</button>
+      <button type="button" class="btn" id="service-start">Start</button>
+      <button type="button" class="btn" id="service-restart">Restart</button>
+      <button type="button" class="btn primary" id="service-install">Install</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="submit-dialog">
   <strong>Submit your tool</strong>
   <p class="hint" style="margin:8px 0 0;">Make your tool installable for every hd user: add a YAML config to the hd-home registry and open a pull request. The file lives at <code>config/$org/$repo.yml</code> in the hd-home repository, its contribution guide explains all fields.</p>
@@ -197,6 +221,7 @@ const texts = {
   stopFailed: 'Could not stop the tool. Please try again.',
   procLogsFailed: 'Could not load the tool output.',
   commandFailed: 'Could not save the launch command. Please try again.',
+  serviceFailed: 'Could not update the service. Check that systemd is available and try again.',
   jobFailed: 'The job did not finish successfully. Check the logs above for details.',
   streamFailed: 'Lost the connection to the log stream. Reconnecting is not available, refresh the page.',
 };
@@ -466,6 +491,7 @@ function packageActions(item) {
   const record = item.installed ? `
       ${runAction(recordName(item))}
       <button class="btn" data-action="command" data-name="${esc(recordName(item))}" title="${esc(item.launch_command ? 'Launch command: ' + item.launch_command : 'Set the launch command of the tool')}">Cmd</button>
+      <button class="btn" data-action="service" data-name="${esc(recordName(item))}" title="Run this tool as a systemd service">Service</button>
       <button class="btn" data-action="upgrade" data-name="${esc(recordName(item))}" ${upgradable ? '' : 'disabled'}>Upgrade</button>
       <button class="btn danger" data-action="remove" data-name="${esc(recordName(item))}">Remove</button>` : '';
   return install + record + link;
@@ -614,6 +640,8 @@ document.getElementById('packages-card').addEventListener('click', async ev => {
     document.getElementById('cmd-input').value = item && item.launch_command ? item.launch_command : '';
     document.getElementById('cmd-dialog').showModal();
     document.getElementById('cmd-input').focus();
+  } else if (actionBtn.dataset.action === 'service') {
+    openServiceDialog(name);
   } else {
     startJob('POST', `/api/tools/${encodeURIComponent(name)}/upgrade`, {proxy: currentProxy()}, texts.upgradeFailed);
   }
@@ -633,6 +661,74 @@ cmdDialog.addEventListener('close', async () => {
     alert(friendly(err, texts.commandFailed));
   }
 });
+
+// the service dialog manages the systemd unit of one tool, the scope and
+// the command are editable and the state is refreshed after every action
+let serviceToolName = '';
+const serviceDialog = document.getElementById('service-dialog');
+
+function openServiceDialog(name) {
+  serviceToolName = name;
+  const item = packageItems.find(pkg => recordName(pkg) === name);
+  document.getElementById('service-dialog-title').textContent = `Service · ${name}`;
+  document.getElementById('service-command').value = item && item.launch_command ? item.launch_command : '';
+  document.getElementById('service-status').textContent = 'loading…';
+  document.getElementById('service-status').className = 'status';
+  serviceDialog.showModal();
+  refreshServiceStatus();
+}
+
+function serviceScope() {
+  return document.getElementById('service-scope').value;
+}
+
+function renderServiceStatus(status) {
+  const el = document.getElementById('service-status');
+  const text = (status.installed ? 'installed' : 'not installed') +
+    ' · ' + (status.active ? 'active' : 'inactive') +
+    ' · ' + (status.enabled ? 'enabled' : 'disabled');
+  el.textContent = text;
+  el.className = 'status ' + (status.active ? 'success' : (status.installed ? 'stopped' : ''));
+}
+
+async function refreshServiceStatus() {
+  const name = serviceToolName;
+  if (!name) return;
+  try {
+    const data = await api('GET',
+      '/api/tools/' + encodeURIComponent(name) + '/service?scope=' + encodeURIComponent(serviceScope()));
+    renderServiceStatus(data.data || {});
+  } catch (err) {
+    renderServiceStatus({installed: false, active: false, enabled: false});
+  }
+}
+
+async function serviceAction(verb) {
+  const name = serviceToolName;
+  const scope = serviceScope();
+  const command = document.getElementById('service-command').value.trim();
+  try {
+    if (verb === 'install') {
+      await api('POST', '/api/tools/' + encodeURIComponent(name) + '/service', {scope, command});
+      loadPackages();
+    } else if (verb === 'remove') {
+      await api('DELETE', '/api/tools/' + encodeURIComponent(name) + '/service?scope=' + encodeURIComponent(scope));
+    } else {
+      await api('POST', '/api/tools/' + encodeURIComponent(name) + '/service/' + verb, {scope});
+    }
+    refreshServiceStatus();
+  } catch (err) {
+    alert(friendly(err, texts.serviceFailed));
+  }
+}
+
+document.getElementById('service-cancel').addEventListener('click', () => serviceDialog.close('cancel'));
+document.getElementById('service-scope').addEventListener('change', refreshServiceStatus);
+document.getElementById('service-install').addEventListener('click', () => serviceAction('install'));
+document.getElementById('service-start').addEventListener('click', () => serviceAction('start'));
+document.getElementById('service-stop').addEventListener('click', () => serviceAction('stop'));
+document.getElementById('service-restart').addEventListener('click', () => serviceAction('restart'));
+document.getElementById('service-remove').addEventListener('click', () => serviceAction('remove'));
 
 // the submit entry guides developers who want to share their own tool: a
 // copyable config template plus the link to the hd-home registry

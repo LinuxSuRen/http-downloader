@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	fakeruntime "github.com/linuxsuren/go-fake-runtime"
 	"github.com/linuxsuren/http-downloader/pkg/installer"
 	"github.com/mitchellh/go-homedir"
 	"github.com/spf13/cobra"
@@ -750,4 +751,84 @@ func TestWebOptionServe(t *testing.T) {
 	assert.Contains(t, output.String(), fmt.Sprintf("port %d is in use, moved to port %d", opt.Port, port))
 	assert.Contains(t, output.String(), fmt.Sprintf("http://127.0.0.1:%d", port))
 	assert.Equal(t, port, opt.server.selfPort)
+}
+
+func TestWebServiceLifecycle(t *testing.T) {
+	httpServer, server := setupWebServer(t)
+	server.execer = &fakeruntime.FakeExecer{ExpectOS: "linux"}
+	client := httpServer.Client()
+
+	decodeStatus := func(resp *http.Response) (status struct {
+		Unit      string `json:"unit"`
+		Scope     string `json:"scope"`
+		Installed bool   `json:"installed"`
+		Active    bool   `json:"active"`
+		Enabled   bool   `json:"enabled"`
+	}) {
+		data := struct {
+			Data struct {
+				Unit      string `json:"unit"`
+				Scope     string `json:"scope"`
+				Installed bool   `json:"installed"`
+				Active    bool   `json:"active"`
+				Enabled   bool   `json:"enabled"`
+			} `json:"data"`
+		}{}
+		assert.NoError(t, json.NewDecoder(resp.Body).Decode(&data))
+		_ = resp.Body.Close()
+		status.Unit = data.Data.Unit
+		status.Scope = data.Data.Scope
+		status.Installed = data.Data.Installed
+		status.Active = data.Data.Active
+		status.Enabled = data.Data.Enabled
+		return
+	}
+
+	// not installed yet
+	resp, err := client.Get(httpServer.URL + "/api/tools/fake-cli/service?scope=user")
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	status := decodeStatus(resp)
+	assert.Equal(t, "hd-fake-cli.service", status.Unit)
+	assert.False(t, status.Installed)
+
+	// install the service with a launch command
+	resp, err = client.Post(httpServer.URL+"/api/tools/fake-cli/service", "application/json",
+		strings.NewReader(`{"scope":"user","command":"server --port 8080"}`))
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	status = decodeStatus(resp)
+	assert.True(t, status.Installed)
+
+	// the unit file exists and carries the binary and arguments
+	unitPath := filepath.Join(homedirHome(t), ".config", "systemd", "user", "hd-fake-cli.service")
+	content, err := os.ReadFile(unitPath)
+	assert.NoError(t, err)
+	assert.Contains(t, string(content), "ExecStart=")
+	assert.Contains(t, string(content), "fake-cli")
+	assert.Contains(t, string(content), `"server" "--port" "8080"`)
+
+	// the launch command was persisted to the record
+	resp, err = client.Get(httpServer.URL + "/api/tools")
+	assert.NoError(t, err)
+	tools := struct {
+		Data []toolItem `json:"data"`
+	}{}
+	assert.NoError(t, json.NewDecoder(resp.Body).Decode(&tools))
+	_ = resp.Body.Close()
+	assert.Equal(t, "server --port 8080", tools.Data[0].LaunchCommand)
+
+	// stop and remove the service
+	resp, err = client.Post(httpServer.URL+"/api/tools/fake-cli/service/stop", "application/json",
+		strings.NewReader(`{"scope":"user"}`))
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	req, _ := http.NewRequest(http.MethodDelete, httpServer.URL+"/api/tools/fake-cli/service?scope=user", nil)
+	resp, err = client.Do(req)
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	status = decodeStatus(resp)
+	assert.False(t, status.Installed)
 }
