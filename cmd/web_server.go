@@ -569,7 +569,7 @@ type serviceRequest struct {
 
 // serviceScope parses a scope value, anything but system falls back to user.
 func serviceScope(raw string) systemd.Scope {
-	if strings.TrimSpace(raw) == "system" {
+	if strings.EqualFold(strings.TrimSpace(raw), string(systemd.ScopeSystem)) {
 		return systemd.ScopeSystem
 	}
 	return systemd.ScopeUser
