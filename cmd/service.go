@@ -3,7 +3,10 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"text/tabwriter"
 
 	fakeruntime "github.com/linuxsuren/go-fake-runtime"
 	"github.com/linuxsuren/http-downloader/pkg/installer"
@@ -20,10 +23,11 @@ func newServiceCmd(ctx context.Context) (cmd *cobra.Command) {
 		GroupID: coreGroup.ID,
 	}
 	cmd.PersistentFlags().BoolVar(&opt.system, "system", false,
-		"Use the system manager instead of the user manager, sudo is required")
+		"Use the system manager instead of the user manager (except for list, requires sudo)")
 
 	cmd.AddCommand(
 		opt.addCmd(),
+		opt.listCmd(),
 		opt.removeCmd(),
 		opt.startCmd(),
 		opt.stopCmd(),
@@ -52,40 +56,84 @@ func (o *serviceOption) manager() *systemd.Manager {
 	return systemd.NewManager(o.execer, o.scope())
 }
 
+func (o *serviceOption) listCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "list",
+		Short: "List systemd services added by hd",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			manager := o.manager()
+			tools, err := manager.List()
+			if err != nil {
+				return fmt.Errorf("cannot list %s services: %w", manager.Scope, err)
+			}
+			if len(tools) == 0 {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "No %s services added by hd.\n", manager.Scope)
+				return err
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			fmt.Fprintln(w, "TOOL\tUNIT\tSCOPE")
+			for _, name := range tools {
+				fmt.Fprintf(w, "%s\t%s\t%s\n", name, systemd.UnitName(name), manager.Scope)
+			}
+			return w.Flush()
+		},
+	}
+}
+
 func (o *serviceOption) addCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "add <tool>",
-		Short:   "Install and start a tool as a systemd service",
+		Use:     "add <tool|absolute-path>",
+		Short:   "Install and start an hd tool or a local executable as a systemd service",
 		Example: "hd service add jcli --command \"server --port 8080\"",
 		Args:    cobra.ExactArgs(1),
 		RunE:    o.addRunE,
 	}
 	cmd.Flags().StringVar(&o.command, "command", "",
-		"The command and arguments passed to the tool, saved into the tool record when set")
+		"Command and arguments to run; saved to the tool record only for hd-managed tools")
 	return cmd
 }
 
-func (o *serviceOption) addRunE(cmd *cobra.Command, args []string) (err error) {
-	name := args[0]
-	tool, _ := installer.FindInstalledPackage(name)
-	if tool == nil {
-		return fmt.Errorf("tool %s is not installed yet, run: hd install %s", name, name)
+func serviceName(target string) string {
+	if filepath.IsAbs(target) {
+		return filepath.Base(target)
 	}
+	return target
+}
 
-	if command := strings.TrimSpace(o.command); command != "" {
+func (o *serviceOption) addRunE(cmd *cobra.Command, args []string) (err error) {
+	target := args[0]
+	name := serviceName(target)
+	if strings.ContainsAny(name, "\r\n") || (!filepath.IsAbs(target) && filepath.Base(target) != target) {
+		return fmt.Errorf("provide a tool name or an absolute executable path")
+	}
+	// An explicit path must not inherit or change a same-named tool's record.
+	var tool *installer.InstalledPackage
+	if !filepath.IsAbs(target) {
+		tool, _ = installer.FindInstalledPackage(name)
+	}
+	command := strings.TrimSpace(o.command)
+	var binPath string
+	if tool != nil {
+		binPath = findInstalledBinary(tool, o.execer)
+		if command == "" {
+			command = tool.LaunchCommand
+		}
+	} else {
+		binPath, err = exec.LookPath(target)
+	}
+	if err != nil || binPath == "" {
+		return fmt.Errorf("cannot find executable %q; check PATH and execute permissions", target)
+	}
+	argsForTool, splitErr := splitCommand(command, name)
+	if splitErr != nil {
+		return fmt.Errorf("the launch command of %s has unbalanced quotes", name)
+	}
+	if tool != nil && command != tool.LaunchCommand {
 		tool.LaunchCommand = command
 		if err = installer.RecordInstalledPackage(*tool); err != nil {
 			return fmt.Errorf("cannot save the launch command: %w", err)
 		}
-	}
-
-	binPath := findInstalledBinary(tool, o.execer)
-	if binPath == "" {
-		return fmt.Errorf("cannot find the binary of %s, please reinstall it", name)
-	}
-	argsForTool, splitErr := splitCommand(tool.LaunchCommand, name)
-	if splitErr != nil {
-		return fmt.Errorf("the launch command of %s has unbalanced quotes", name)
 	}
 
 	if err = o.manager().Install(systemd.Config{Name: name, Binary: binPath, Args: argsForTool}); err != nil {
@@ -101,7 +149,7 @@ func (o *serviceOption) removeCmd() *cobra.Command {
 		Short: "Stop, disable and remove the systemd service of a tool",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name := args[0]
+			name := serviceName(args[0])
 			if err := o.manager().Remove(name); err != nil {
 				return fmt.Errorf("failed to remove the service: %w", err)
 			}
@@ -142,7 +190,7 @@ func (o *serviceOption) simpleServiceCmd(use, short string, fn func(*systemd.Man
 		Short: short,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name := args[0]
+			name := serviceName(args[0])
 			if err := fn(o.manager(), name); err != nil {
 				return fmt.Errorf("failed to %s the service: %w", use, err)
 			}
@@ -158,7 +206,7 @@ func (o *serviceOption) statusCmd() *cobra.Command {
 		Short: "Show the state of the systemd service of a tool",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name := args[0]
+			name := serviceName(args[0])
 			status, err := o.manager().Status(name)
 			if err != nil {
 				return fmt.Errorf("cannot read the service state: %w", err)

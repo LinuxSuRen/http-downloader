@@ -12,6 +12,7 @@ import (
 	"github.com/mitchellh/go-homedir"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // seedServiceTool prepares a temp home and records an installed tool with a
@@ -62,10 +63,63 @@ func TestServiceAddRunE(t *testing.T) {
 }
 
 func TestServiceAddRunEToolNotFound(t *testing.T) {
-	setServiceTestHome(t)
+	home := setServiceTestHome(t)
+	t.Setenv("PATH", home)
+	nonExecutable := filepath.Join(home, "not-executable")
+	require.NoError(t, os.WriteFile(nonExecutable, nil, 0600))
 	opt := &serviceOption{execer: &fakeruntime.FakeExecer{}}
-	err := opt.addRunE(&cobra.Command{Use: "hd"}, []string{"missing"})
-	assert.ErrorContains(t, err, "is not installed yet")
+	for _, target := range []string{"missing", nonExecutable, home} {
+		err := opt.addRunE(&cobra.Command{}, []string{target})
+		assert.ErrorContains(t, err, "cannot find executable")
+	}
+	assert.NoDirExists(t, filepath.Join(home, ".config", "systemd"))
+}
+
+func TestServiceAddExternalExecutable(t *testing.T) {
+	home := setServiceTestHome(t)
+	t.Setenv("PATH", home)
+	bin := filepath.Join(home, "compose-installer")
+	require.NoError(t, os.WriteFile(bin, nil, 0755))
+	opt := &serviceOption{execer: &fakeruntime.FakeExecer{}}
+	cmd := &cobra.Command{}
+	unit := filepath.Join(home, ".config", "systemd", "user", "hd-compose-installer.service")
+	require.NoError(t, opt.addRunE(cmd, []string{"compose-installer"}))
+	content, err := os.ReadFile(unit)
+	require.NoError(t, err)
+	assert.Contains(t, string(content), `ExecStart="`+bin+`"`+"\n")
+	list := newServiceCmd(nil)
+	var out bytes.Buffer
+	list.SetOut(&out)
+	list.SetArgs([]string{"list"})
+	require.NoError(t, list.Execute())
+	assert.Contains(t, out.String(), "hd-compose-installer.service")
+	assert.Contains(t, out.String(), "user")
+	require.NoError(t, opt.removeCmd().RunE(cmd, []string{bin}))
+	out.Reset()
+	require.NoError(t, list.Execute())
+	assert.Contains(t, out.String(), "No user services added by hd")
+	assert.NoFileExists(t, unit)
+	assert.FileExists(t, bin)
+	opt.command = `server --config "my config"`
+	require.NoError(t, opt.addRunE(cmd, []string{"compose-installer"}))
+	content, err = os.ReadFile(unit)
+	require.NoError(t, err)
+	assert.Contains(t, string(content), `ExecStart="`+bin+`" "server" "--config" "my config"`)
+	assert.NoFileExists(t, filepath.Join(home, ".config", "hd-installed.yaml"))
+}
+
+func TestServiceExplicitPathOverridesRecord(t *testing.T) {
+	home, _ := seedServiceTool(t)
+	bin := filepath.Join(home, "fake-cli")
+	require.NoError(t, os.WriteFile(bin, nil, 0755))
+	opt := &serviceOption{execer: &fakeruntime.FakeExecer{}, command: "serve"}
+	require.NoError(t, opt.addRunE(&cobra.Command{}, []string{bin}))
+	content, err := os.ReadFile(filepath.Join(home, ".config", "systemd", "user", "hd-fake-cli.service"))
+	require.NoError(t, err)
+	assert.Contains(t, string(content), `ExecStart="`+bin+`" "serve"`)
+	tool, _ := installer.FindInstalledPackage("fake-cli")
+	require.NotNil(t, tool)
+	assert.Empty(t, tool.LaunchCommand)
 }
 
 func TestServiceAddRunEInvalidCommand(t *testing.T) {
@@ -82,6 +136,7 @@ func TestServiceAddRunEInvalidCommand(t *testing.T) {
 // the thin service commands only drive the systemd manager, a fake execer
 // keeps them from touching the real systemctl
 func TestServiceSimpleCommands(t *testing.T) {
+	setServiceTestHome(t)
 	o := &serviceOption{execer: &fakeruntime.FakeExecer{}}
 	commands := map[string]func() *cobra.Command{
 		"start":   o.startCmd,
