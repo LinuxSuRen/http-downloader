@@ -94,11 +94,17 @@ hd upgrade jcli
 
 ```shell
 hd service add jcli --command "server --port 8080"
+hd service list           # 列出 hd 添加的用户级服务，包含已停止的服务
+hd service list --system  # 列出 hd 添加的系统级服务
 hd service status jcli
 hd service remove jcli
 ```
 
-`--command` 会保存为启动命令，工具在网页控制台启动时也会复用。
+未通过 hd 安装的程序也可以注册。指定 `PATH` 中的命令名或可执行文件的绝对路径，
+例如 `hd service add compose-installer` 或 `hd service add /usr/local/bin/compose-installer`。
+两种写法使用同一个服务名，均可用 `hd service status compose-installer` 查看状态。
+外部程序的 `--command` 只写入服务，不会创建或修改 hd 安装记录。
+对按名称注册的 hd 已登记工具，`--command` 也会保存为网页控制台的启动命令。
 加 `--system` 则装到 `/etc/systemd/system/` 并走 sudo。
 
 ## 网页控制台

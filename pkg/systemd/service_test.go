@@ -22,6 +22,28 @@ func setTestHome(t *testing.T) string {
 	return tmpHome
 }
 
+func TestListManagedUnits(t *testing.T) {
+	home := setTestHome(t)
+	m := NewManager(nil, ScopeUser)
+	tools, err := m.List()
+	assert.NoError(t, err)
+	assert.Empty(t, tools)
+	dir := filepath.Join(home, ".config", "systemd", "user")
+	assert.NoError(t, os.MkdirAll(filepath.Join(dir, "hd-dir.service"), 0750))
+	for file, contents := range map[string]string{
+		"hd-other.service": "[Unit]\nDescription=other\n",
+		"hd-copy.service":  "[Unit]\nDescription=original managed by hd\n",
+		"hd-test.timer":    "[Unit]\nDescription=test managed by hd\n",
+		"hd-z.service":     "[Unit]\nDescription=z managed by hd\n",
+		"hd-a-b.service":   renderUnit(Config{Name: "a%b", Binary: "/bin/a%b"}, false),
+	} {
+		assert.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(contents), 0644))
+	}
+	tools, err = m.List()
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"a%b", "z"}, tools)
+}
+
 func TestUnitName(t *testing.T) {
 	assert.Equal(t, "hd-jcli.service", UnitName("jcli"))
 	assert.Equal(t, "hd-my-tool-x.service", UnitName("my tool/x"))

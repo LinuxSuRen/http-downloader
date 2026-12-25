@@ -96,6 +96,49 @@ func (m *Manager) unitPath(tool string) (string, error) {
 	return filepath.Join(dir, UnitName(tool)), nil
 }
 
+const managedSuffix = " managed by hd"
+
+// List returns the tool names of units written by hd, including stopped and
+// disabled services. Reading the unit files requires neither systemctl nor sudo.
+func (m *Manager) List() ([]string, error) {
+	dir, err := m.unitDir()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var tools []string
+	for _, entry := range entries {
+		unit := entry.Name()
+		if !entry.Type().IsRegular() || !strings.HasPrefix(unit, "hd-") || !strings.HasSuffix(unit, ".service") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, unit))
+		if os.IsNotExist(err) {
+			continue // removed since ReadDir
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "Description=") && strings.HasSuffix(line, managedSuffix) {
+				name := strings.TrimSuffix(strings.TrimPrefix(line, "Description="), managedSuffix)
+				name = strings.ReplaceAll(name, "%%", "%")
+				if name != "" && UnitName(name) == unit {
+					tools = append(tools, name)
+				}
+				break
+			}
+		}
+	}
+	return tools, nil
+}
+
 // Install writes the unit, reloads systemd and enables and starts it.
 func (m *Manager) Install(cfg Config) (err error) {
 	unit := UnitName(cfg.Name)
@@ -280,7 +323,7 @@ func renderUnit(cfg Config, system bool) string {
 
 	return strings.Join([]string{
 		"[Unit]",
-		"Description=" + escapeSpecifiers(cfg.Name) + " managed by hd",
+		"Description=" + escapeSpecifiers(cfg.Name) + managedSuffix,
 		"After=network.target",
 		"",
 		"[Service]",

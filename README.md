@@ -118,12 +118,17 @@ manager by default (`~/.config/systemd/user/hd-<tool>.service`, no sudo):
 
 ```shell
 hd service add jcli --command "server --port 8080"
+hd service list           # user services added by hd, including stopped ones
+hd service list --system  # system services added by hd
 hd service status jcli
 hd service remove jcli
 ```
 
-The `--command` is saved as the launch command and reused when the tool
-starts from the web console. Add `--system` to install into
+For programs installed outside hd, use a name on `PATH` or an absolute path:
+`hd service add compose-installer` and `hd service add /usr/local/bin/compose-installer`
+both create the same unit. Check it with `hd service status compose-installer`.
+For external programs, `--command` only affects the unit. Only hd-managed tools
+registered by name also save it for the web console. Add `--system` to install into
 `/etc/systemd/system` with sudo.
 
 ## Web console
