@@ -75,6 +75,18 @@ hd upgrade
 hd upgrade jcli
 ```
 
+把已安装的工具跑成 systemd 服务，默认装在用户级
+（`~/.config/systemd/user/hd-<工具名>.service`，无需 sudo）：
+
+```shell
+hd service add jcli --command "server --port 8080"
+hd service status jcli
+hd service remove jcli
+```
+
+`--command` 会保存为启动命令，工具在网页控制台启动时也会复用。
+加 `--system` 则装到 `/etc/systemd/system/` 并走 sudo。
+
 ## 网页控制台
 把浏览器作为工具的统一使用入口：
 

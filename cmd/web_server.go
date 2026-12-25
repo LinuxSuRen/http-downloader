@@ -21,6 +21,7 @@ import (
 	hdpkg "github.com/linuxsuren/http-downloader/pkg"
 	"github.com/linuxsuren/http-downloader/pkg/common"
 	"github.com/linuxsuren/http-downloader/pkg/installer"
+	"github.com/linuxsuren/http-downloader/pkg/systemd"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -484,7 +485,7 @@ func (s *webServer) handleTool(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
-	case r.Method == http.MethodDelete:
+	case r.Method == http.MethodDelete && action == "":
 		if err := s.removeTool(name); err != nil {
 			writeError(w, http.StatusInternalServerError, "REMOVE_FAILED",
 				fmt.Sprintf("failed to remove %s", name))
@@ -517,13 +518,22 @@ func (s *webServer) handleTool(w http.ResponseWriter, r *http.Request) {
 		s.stopTool(w, name)
 	case r.Method == http.MethodPut && action == "command":
 		s.setLaunchCommand(w, r, name)
+	case r.Method == http.MethodPost && action == "service":
+		s.installService(w, r, name)
+	case r.Method == http.MethodGet && action == "service":
+		s.serviceStatus(w, r, name)
+	case r.Method == http.MethodDelete && action == "service":
+		s.removeService(w, r, name)
+	case r.Method == http.MethodPost && strings.HasPrefix(action, "service/"):
+		s.controlService(w, r, name, strings.TrimPrefix(action, "service/"))
 	default:
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "unsupported action")
 	}
 }
 
-// findToolBinary returns an existing binary path of an installed tool
-func (s *webServer) findToolBinary(tool *installer.InstalledPackage) (binPath string) {
+// findInstalledBinary returns an existing binary path of an installed tool,
+// the install record is consulted first and PATH is the fallback.
+func findInstalledBinary(tool *installer.InstalledPackage, execer fakeruntime.Execer) (binPath string) {
 	for _, binary := range tool.Binaries {
 		if binary == "" {
 			continue
@@ -538,10 +548,161 @@ func (s *webServer) findToolBinary(tool *installer.InstalledPackage) (binPath st
 			return candidate
 		}
 	}
-	if found, err := s.execer.LookPath(tool.Name); err == nil && found != "" {
+	if found, err := execer.LookPath(tool.Name); err == nil && found != "" {
 		return found
 	}
 	return
+}
+
+// findToolBinary returns an existing binary path of an installed tool
+func (s *webServer) findToolBinary(tool *installer.InstalledPackage) string {
+	return findInstalledBinary(tool, s.execer)
+}
+
+// serviceRequest is the body of the service endpoints, the scope selects the
+// systemd manager and the optional command updates the launch command of the
+// tool before the unit is installed.
+type serviceRequest struct {
+	Scope   string `json:"scope"`
+	Command string `json:"command"`
+}
+
+// serviceScope parses a scope value, anything but system falls back to user.
+func serviceScope(raw string) systemd.Scope {
+	if strings.EqualFold(strings.TrimSpace(raw), string(systemd.ScopeSystem)) {
+		return systemd.ScopeSystem
+	}
+	return systemd.ScopeUser
+}
+
+// serviceManager returns the systemd manager of the given scope.
+func (s *webServer) serviceManager(scope systemd.Scope) *systemd.Manager {
+	return systemd.NewManager(s.execer, scope)
+}
+
+// serviceConfig resolves the binary and arguments of a tool for a systemd
+// unit, the tool record must already exist.
+func (s *webServer) serviceConfig(tool *installer.InstalledPackage) (cfg systemd.Config, ok bool) {
+	binPath := findInstalledBinary(tool, s.execer)
+	if binPath == "" {
+		return cfg, false
+	}
+	args, err := splitCommand(tool.LaunchCommand, tool.Name)
+	if err != nil {
+		return cfg, false
+	}
+	return systemd.Config{Name: tool.Name, Binary: binPath, Args: args}, true
+}
+
+// installService writes the systemd unit of a tool and enables it.
+func (s *webServer) installService(w http.ResponseWriter, r *http.Request, name string) {
+	var req serviceRequest
+	if r.Body != nil {
+		_ = decodeJSON(r, &req)
+	}
+	scope := serviceScope(req.Scope)
+
+	tool, _ := installer.FindInstalledPackage(name)
+	if tool == nil {
+		writeError(w, http.StatusNotFound, "TOOL_NOT_FOUND",
+			fmt.Sprintf("tool %s is not installed yet", name))
+		return
+	}
+	if command := strings.TrimSpace(req.Command); command != "" {
+		tool.LaunchCommand = command
+		if err := installer.RecordInstalledPackage(*tool); err != nil {
+			// #nosec G706 -- the error only reaches the server side log
+			log.Printf("cannot save the launch command of %s: %v", name, err)
+			writeError(w, http.StatusInternalServerError, "SAVE_FAILED",
+				"failed to save the launch command, please try again")
+			return
+		}
+	}
+
+	cfg, ok := s.serviceConfig(tool)
+	if !ok {
+		writeError(w, http.StatusNotFound, "BINARY_NOT_FOUND",
+			fmt.Sprintf("cannot find the binary of %s, please reinstall it", name))
+		return
+	}
+	if err := s.serviceManager(scope).Install(cfg); err != nil {
+		// #nosec G706 -- the error only reaches the server side log
+		log.Printf("cannot install the service of %s: %v", name, err)
+		writeError(w, http.StatusInternalServerError, "SERVICE_FAILED",
+			"failed to install the service, check whether systemd is available")
+		return
+	}
+	s.writeServiceStatus(w, name, scope)
+}
+
+// serviceStatus reports the installed, active and enabled state of a tool.
+func (s *webServer) serviceStatus(w http.ResponseWriter, r *http.Request, name string) {
+	s.writeServiceStatus(w, name, serviceScope(r.URL.Query().Get("scope")))
+}
+
+// writeServiceStatus writes the service state of a tool in the given scope.
+func (s *webServer) writeServiceStatus(w http.ResponseWriter, name string, scope systemd.Scope) {
+	status, err := s.serviceManager(scope).Status(name)
+	if err != nil {
+		// #nosec G706 -- the error only reaches the server side log
+		log.Printf("cannot read the service state of %s: %v", name, err)
+		writeError(w, http.StatusInternalServerError, "SERVICE_FAILED",
+			"failed to read the service state, check whether systemd is available")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"data": status})
+}
+
+// removeService stops, disables and deletes the systemd unit of a tool.
+func (s *webServer) removeService(w http.ResponseWriter, r *http.Request, name string) {
+	scope := serviceScope(r.URL.Query().Get("scope"))
+	if err := s.serviceManager(scope).Remove(name); err != nil {
+		// #nosec G706 -- the error only reaches the server side log
+		log.Printf("cannot remove the service of %s: %v", name, err)
+		writeError(w, http.StatusInternalServerError, "SERVICE_FAILED",
+			"failed to remove the service, check whether systemd is available")
+		return
+	}
+	s.writeServiceStatus(w, name, scope)
+}
+
+// controlService starts, stops or restarts the systemd unit of a tool.
+func (s *webServer) controlService(w http.ResponseWriter, r *http.Request, name, verb string) {
+	var req serviceRequest
+	if r.Body != nil {
+		_ = decodeJSON(r, &req)
+	}
+	manager := s.serviceManager(serviceScope(req.Scope))
+
+	var err error
+	switch verb {
+	case "start":
+		err = manager.Start(name)
+	case "stop":
+		err = manager.Stop(name)
+	case "restart":
+		err = manager.Restart(name)
+	default:
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "unsupported service action")
+		return
+	}
+	if err != nil {
+		// #nosec G706 -- the error only reaches the server side log
+		log.Printf("cannot %s the service of %s: %v", verb, name, err)
+		writeError(w, http.StatusInternalServerError, "SERVICE_FAILED",
+			fmt.Sprintf("failed to %s the service", verb))
+		return
+	}
+
+	status, statusErr := manager.Status(name)
+	if statusErr != nil {
+		// #nosec G706 -- the error only reaches the server side log
+		log.Printf("cannot read the service state of %s: %v", name, statusErr)
+		writeError(w, http.StatusInternalServerError, "SERVICE_FAILED",
+			"failed to read the service state")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"data": status})
 }
 
 // GET /api/jobs/{id} returns the job status
