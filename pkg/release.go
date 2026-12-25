@@ -2,6 +2,9 @@ package pkg
 
 import (
 	"context"
+	"errors"
+	"net/http"
+
 	"github.com/google/go-github/v29/github"
 )
 
@@ -22,7 +25,7 @@ type ReleaseAsset struct {
 
 // Init init the GitHub client
 func (g *ReleaseClient) Init() {
-	g.Client = github.NewClient(nil)
+	g.Client = github.NewClient(&http.Client{Transport: releaseTransport{base: http.DefaultTransport, token: githubToken()}})
 	g.ctx = context.TODO()
 }
 
@@ -67,6 +70,9 @@ func (g *ReleaseClient) GetLatestPreReleaseAsset(owner, repo string) (ra *Releas
 		Page:    1,
 		PerPage: 5,
 	}); err == nil {
+		if len(list) == 0 {
+			return nil, errors.New("no GitHub releases available")
+		}
 		ra = &ReleaseAsset{
 			TagName: list[0].GetTagName(),
 			Body:    list[0].GetBody(),

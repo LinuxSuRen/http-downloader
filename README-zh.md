@@ -44,6 +44,20 @@ hd install jenkins-zh/jenkins-cli/jcli -t 6
 hd get --pre ks
 ```
 
+## 下载 GitHub 私有仓库的 Release 附件
+
+设置 `GH_TOKEN` 或 `GITHUB_TOKEN`，前者优先。令牌需要对目标仓库具有
+**Contents 只读权限**。如果已登录 GitHub CLI，可以这样下载指定版本或最新版：
+
+```shell
+GH_TOKEN="$(gh auth token)" hd get https://github.com/OWNER/REPO/releases/download/v1.0.0/tool.zip
+GH_TOKEN="$(gh auth token)" hd get https://github.com/OWNER/REPO/releases/latest/download/tool.zip
+```
+
+版本查询、`hd install` 和 `hd upgrade` 也会使用该令牌。设置令牌后，GitHub Release
+附件通过 GitHub API 下载，不经过下载加速镜像。未设置时，公开下载方式不变。
+只有在信任所有能访问控制台的用户时，才应带令牌运行 `hd web`。
+
 # 功能
 
 * 基于 HTTP 协议下载文件的 Golang 工具库

@@ -321,8 +321,11 @@ func (o *downloadOption) runE(cmd *cobra.Command, args []string) (err error) {
 		return
 	}
 
-	targetURL := o.URL
-	if o.ProxyGitHub != "" {
+	targetURL, transport, err := pkg.ResolveGitHubRelease(cmd.Context(), o.URL, o.RoundTripper, o.NoProxy, o.Timeout)
+	if err != nil {
+		return err
+	}
+	if targetURL == o.URL && o.ProxyGitHub != "" {
 		targetURL = strings.Replace(targetURL, "https://github.com", fmt.Sprintf("https://%s/github.com", o.ProxyGitHub), 1)
 		targetURL = strings.Replace(targetURL, "https://raw.githubusercontent.com", fmt.Sprintf("https://%s/https://raw.githubusercontent.com", o.ProxyGitHub), 1)
 	}
@@ -332,7 +335,7 @@ func (o *downloadOption) runE(cmd *cobra.Command, args []string) (err error) {
 		downloader := &net.ContinueDownloader{}
 		suggestedFilenameAware = downloader
 		downloader.WithoutProxy(o.NoProxy).
-			WithRoundTripper(o.RoundTripper).
+			WithRoundTripper(transport).
 			WithInsecureSkipVerify(o.SkipTLS).
 			WithBasicAuth(o.Username, o.Password).
 			WithTimeout(o.Timeout).
@@ -344,7 +347,7 @@ func (o *downloadOption) runE(cmd *cobra.Command, args []string) (err error) {
 		downloader.WithKeepParts(o.KeepPart).
 			WithShowProgress(o.ShowProgress).
 			WithoutProxy(o.NoProxy).
-			WithRoundTripper(o.RoundTripper).
+			WithRoundTripper(transport).
 			WithInsecureSkipVerify(o.SkipTLS).
 			WithBasicAuth(o.Username, o.Password).
 			WithTimeout(o.Timeout).

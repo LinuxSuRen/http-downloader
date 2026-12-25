@@ -52,6 +52,21 @@ Or you might want to download a pre-released binary package from GitHub:
 hd get --pre ks
 ```
 
+### Private GitHub releases
+
+Set `GH_TOKEN` or `GITHUB_TOKEN` (in that order of precedence) to a token with
+**Contents: read** access to the repository. For example, with GitHub CLI signed in:
+
+```shell
+GH_TOKEN="$(gh auth token)" hd get https://github.com/OWNER/REPO/releases/download/v1.0.0/tool.zip
+GH_TOKEN="$(gh auth token)" hd get https://github.com/OWNER/REPO/releases/latest/download/tool.zip
+```
+
+This also works for version lookup, `hd install` and `hd upgrade`. With a token,
+GitHub release downloads use the GitHub API directly, bypassing download mirrors.
+Without a token, public downloads work as before. Only run `hd web` with a token
+if you trust everyone who can access the console.
+
 ## Install
 You can also install a package from GitHub:
 

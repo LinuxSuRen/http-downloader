@@ -2,6 +2,7 @@ package installer
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"io/fs"
@@ -75,11 +76,19 @@ func (o *Installer) CheckDepAndInstall(tools map[string]string) (err error) {
 				return
 			}
 
-			if o.ProxyGitHub != "" {
+			resolved, transport, resolveErr := pkg.ResolveGitHubRelease(context.Background(), targetURL, nil, false, 0)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			if resolved != targetURL {
+				targetURL = resolved
+			} else if o.ProxyGitHub != "" {
 				targetURL = strings.Replace(targetURL, "github.com", fmt.Sprintf("%s/github.com", o.ProxyGitHub), 1)
 			}
 			log.Println("start to download", targetURL)
-			if err = net.DownloadFileWithMultipleThreadKeepParts(targetURL, output, 4, true, true); err == nil {
+			d := &net.MultiThreadDownloader{}
+			d.WithKeepParts(true).WithShowProgress(true).WithRoundTripper(transport)
+			if err = d.Download(targetURL, output, 4); err == nil {
 				o.CleanPackage = true
 				o.Source = output
 				if err = o.Install(); err != nil {
