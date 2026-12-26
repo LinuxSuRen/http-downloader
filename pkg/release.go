@@ -13,6 +13,7 @@ type ReleaseClient struct {
 	Client *github.Client
 	Org    string
 	Repo   string
+	Auth   *ReleaseAuth
 
 	ctx context.Context
 }
@@ -25,7 +26,7 @@ type ReleaseAsset struct {
 
 // Init init the GitHub client
 func (g *ReleaseClient) Init() {
-	g.Client = github.NewClient(&http.Client{Transport: releaseTransport{base: http.DefaultTransport, token: githubToken()}})
+	g.Client = github.NewClient(&http.Client{Transport: releaseTransport{base: http.DefaultTransport, token: githubToken(), auth: g.Auth}})
 	g.ctx = context.TODO()
 }
 

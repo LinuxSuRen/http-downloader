@@ -12,7 +12,7 @@ import (
 func newUpgradeCmd(ctx context.Context) (cmd *cobra.Command) {
 	opt := &upgradeOption{
 		installOption: &installOption{
-			downloadOption: newDownloadOption(ctx),
+			downloadOption: newCLIDownloadOption(ctx),
 			execer:         fakeruntime.NewDefaultExecer(),
 		},
 	}

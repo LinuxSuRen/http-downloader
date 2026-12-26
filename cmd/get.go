@@ -3,12 +3,14 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
 	sysos "os"
+	"os/exec"
 	"path"
 	"runtime"
 	"strings"
@@ -34,7 +36,7 @@ import (
 
 // newGetCmd return the get command
 func newGetCmd(ctx context.Context) (cmd *cobra.Command) {
-	opt := newDownloadOption(ctx)
+	opt := newCLIDownloadOption(ctx)
 	cmd = &cobra.Command{
 		Use:     "get",
 		Aliases: []string{"download"},
@@ -78,6 +80,28 @@ func newGetCmd(ctx context.Context) (cmd *cobra.Command) {
 	return
 }
 
+// Web downloads deliberately use newDownloadOption without local gh access.
+func newCLIDownloadOption(ctx context.Context) *downloadOption {
+	o := newDownloadOption(ctx)
+	o.ghFallback = true
+	return o
+}
+
+func ghToken(ctx context.Context) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com")
+	cmd.Env = append(sysos.Environ(), "GH_PROMPT_DISABLED=1")
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
 func newDownloadOption(ctx context.Context) *downloadOption {
 	return &downloadOption{
 		RoundTripper: getRoundTripper(ctx),
@@ -89,8 +113,10 @@ func newDownloadOption(ctx context.Context) *downloadOption {
 
 type downloadOption struct {
 	searchOption
-	cancel context.CancelFunc
-	wait   *sync.WaitGroup
+	ghFallback  bool
+	releaseAuth *pkg.ReleaseAuth
+	cancel      context.CancelFunc
+	wait        *sync.WaitGroup
 
 	URL              string
 	Category         string
@@ -174,6 +200,10 @@ func (o *downloadOption) fetch() (err error) {
 }
 
 func (o *downloadOption) preRunE(cmd *cobra.Command, args []string) (err error) {
+	// Upgrade and batch installs reuse the option across different repositories.
+	if o.ghFallback {
+		o.releaseAuth = &pkg.ReleaseAuth{Fallback: func() string { return ghToken(cmd.Context()) }}
+	}
 	// this might not be the best way to print schema
 	if o.PrintSchema {
 		return
@@ -209,11 +239,12 @@ func (o *downloadOption) preRunE(cmd *cobra.Command, args []string) (err error) 
 		return
 	} else if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
 		ins := &installer.Installer{
-			Provider: o.Provider,
-			OS:       o.OS,
-			Arch:     o.Arch,
-			Fetch:    o.Fetch,
-			Package:  o.Package,
+			ReleaseAuth: o.releaseAuth,
+			Provider:    o.Provider,
+			OS:          o.OS,
+			Arch:        o.Arch,
+			Fetch:       o.Fetch,
+			Package:     o.Package,
 		}
 		if targetURL, err = ins.ProviderURLParse(targetURL, o.AcceptPreRelease); err != nil {
 			err = fmt.Errorf("only http:// or https:// supported, error: %v", err)
@@ -287,7 +318,7 @@ func (o *downloadOption) runE(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	if o.PrintVersion {
-		client := &pkg.ReleaseClient{}
+		client := &pkg.ReleaseClient{Auth: o.releaseAuth}
 		client.Init()
 		var list []pkg.ReleaseAsset
 		if list, err = client.ListReleases(o.org, o.repo, o.PrintVersionCount); err == nil {
@@ -321,38 +352,29 @@ func (o *downloadOption) runE(cmd *cobra.Command, args []string) (err error) {
 		return
 	}
 
-	targetURL, transport, err := pkg.ResolveGitHubRelease(cmd.Context(), o.URL, o.RoundTripper, o.NoProxy, o.Timeout)
+	targetURL, transport, err := o.releaseAuth.Resolve(cmd.Context(), o.URL, o.RoundTripper, o.NoProxy, o.Timeout, false)
 	if err != nil {
 		return err
 	}
-	if targetURL == o.URL && o.ProxyGitHub != "" {
+	anonymous := targetURL == o.URL
+	if anonymous && o.ProxyGitHub != "" {
 		targetURL = strings.Replace(targetURL, "https://github.com", fmt.Sprintf("https://%s/github.com", o.ProxyGitHub), 1)
 		targetURL = strings.Replace(targetURL, "https://raw.githubusercontent.com", fmt.Sprintf("https://%s/https://raw.githubusercontent.com", o.ProxyGitHub), 1)
 	}
 	logger.Printf("start to download from %s\n", targetURL)
-	var suggestedFilenameAware net.SuggestedFilenameAware
-	if o.Thread <= 1 {
-		downloader := &net.ContinueDownloader{}
-		suggestedFilenameAware = downloader
-		downloader.WithoutProxy(o.NoProxy).
-			WithRoundTripper(transport).
-			WithInsecureSkipVerify(o.SkipTLS).
-			WithBasicAuth(o.Username, o.Password).
-			WithTimeout(o.Timeout).
-			WithMaxAttempts(o.MaxAttempts)
-		err = downloader.DownloadWithContinue(targetURL, o.Output, o.ContinueAt, -1, 0, o.ShowProgress)
-	} else {
-		downloader := &net.MultiThreadDownloader{}
-		suggestedFilenameAware = downloader
-		downloader.WithKeepParts(o.KeepPart).
-			WithShowProgress(o.ShowProgress).
-			WithoutProxy(o.NoProxy).
-			WithRoundTripper(transport).
-			WithInsecureSkipVerify(o.SkipTLS).
-			WithBasicAuth(o.Username, o.Password).
-			WithTimeout(o.Timeout).
-			WithMaxAttempts(o.MaxAttempts)
-		err = downloader.Download(targetURL, o.Output, o.Thread)
+	suggestedFilenameAware, err := o.download(targetURL, transport)
+	var failure *net.DownloadError
+	if anonymous && o.releaseAuth != nil && errors.As(err, &failure) && failure.StatusCode == http.StatusNotFound {
+		// Resolve the original URL, never the mirror URL. Keep the original 404
+		// when gh is unavailable or the URL is not a GitHub release asset.
+		direct, tr, resolveErr := o.releaseAuth.Resolve(cmd.Context(), o.URL, o.RoundTripper, o.NoProxy, o.Timeout, true)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		if direct != o.URL {
+			logger.Println("Release returned 404; retrying directly with GitHub CLI authentication")
+			suggestedFilenameAware, err = o.download(direct, tr)
+		}
 	}
 
 	// set the file permission only after a successful download, do not
@@ -378,6 +400,29 @@ func (o *downloadOption) runE(cmd *cobra.Command, args []string) (err error) {
 		}
 	}
 	return
+}
+
+func (o *downloadOption) download(targetURL string, transport http.RoundTripper) (net.SuggestedFilenameAware, error) {
+	if o.Thread <= 1 {
+		d := &net.ContinueDownloader{}
+		d.WithoutProxy(o.NoProxy).
+			WithRoundTripper(transport).
+			WithInsecureSkipVerify(o.SkipTLS).
+			WithBasicAuth(o.Username, o.Password).
+			WithTimeout(o.Timeout).
+			WithMaxAttempts(o.MaxAttempts)
+		return d, d.DownloadWithContinue(targetURL, o.Output, o.ContinueAt, -1, 0, o.ShowProgress)
+	}
+	d := &net.MultiThreadDownloader{}
+	d.WithKeepParts(o.KeepPart).
+		WithShowProgress(o.ShowProgress).
+		WithoutProxy(o.NoProxy).
+		WithRoundTripper(transport).
+		WithInsecureSkipVerify(o.SkipTLS).
+		WithBasicAuth(o.Username, o.Password).
+		WithTimeout(o.Timeout).
+		WithMaxAttempts(o.MaxAttempts)
+	return d, d.Download(targetURL, o.Output, o.Thread)
 }
 
 func downloadMagnetFile(proxyGitHub, target string, execer fakeruntime.Execer) (err error) {

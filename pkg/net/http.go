@@ -167,6 +167,7 @@ func (h *HTTPDownloader) DownloadAsStream(writer io.Writer) (err error) {
 	}
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		resp.Body.Close()
 		return &DownloadError{
 			Message:    fmt.Sprintf("failed to download from '%s'", downloadURL),
 			StatusCode: resp.StatusCode,
@@ -481,7 +482,7 @@ func (c *ContinueDownloader) DownloadWithContinue(targetURL, output string, inde
 			break
 		}
 	}
-	err = fmt.Errorf("cannot download from %s, error: %v", targetURL, lastErr)
+	err = fmt.Errorf("cannot download from %s, error: %w", targetURL, lastErr)
 	return
 }
 
@@ -597,8 +598,10 @@ func DetectSizeWithRoundTripperAndAuth(targetURL, output string, showProgress, n
 		return false
 	}
 
-	if err = downloader.DownloadFile(); err != nil || lenErr != nil {
-		err = fmt.Errorf("cannot download from %s, response error: %v, content length error: %v", targetURL, err, lenErr)
+	if err = downloader.DownloadFile(); err != nil {
+		err = fmt.Errorf("cannot download from %s, response error: %w", targetURL, err)
+	} else if lenErr != nil {
+		err = fmt.Errorf("cannot download from %s, content length error: %w", targetURL, lenErr)
 	}
 	return
 }

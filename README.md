@@ -64,7 +64,12 @@ GH_TOKEN="$(gh auth token)" hd get https://github.com/OWNER/REPO/releases/latest
 
 This also works for version lookup, `hd install` and `hd upgrade`. With a token,
 GitHub release downloads use the GitHub API directly, bypassing download mirrors.
-Without a token, public downloads work as before. Only run `hd web` with a token
+Without an explicit token, the CLI first tries anonymous access, including any
+configured download mirror. If a GitHub release asset or version lookup returns
+404, hd runs `gh auth token --hostname github.com` and retries directly through
+the GitHub API if signed in. Otherwise the original 404 is preserved. To avoid
+sending even the initial request to a mirror, set a token as shown above.
+`hd web` never looks up local gh credentials. Only run it with an explicit token
 if you trust everyone who can access the console.
 
 ## Install

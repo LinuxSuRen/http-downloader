@@ -78,3 +78,57 @@ func TestAuthenticatedReleaseVersions(t *testing.T) {
 	_, err = client.ListReleases("org", "app", 10)
 	assert.NoError(t, err)
 }
+
+func TestReleaseVersionFallback(t *testing.T) {
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	for _, tc := range []struct {
+		name                    string
+		status                  int
+		token                   string
+		wantCalls, wantRequests int
+	}{
+		{"private", 404, "test", 1, 2},
+		{"no credentials", 404, "", 1, 1},
+		{"forbidden", 403, "test", 0, 1},
+		{"public", 200, "test", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, requests := 0, 0
+			auth := &ReleaseAuth{Fallback: func() string { calls++; return tc.token }}
+			http.DefaultTransport = fakeReleaseAPI(func(r *http.Request) *http.Response {
+				requests++
+				w := httptest.NewRecorder()
+				if requests == 1 {
+					assert.Empty(t, r.Header.Get("Authorization"))
+					w.WriteHeader(tc.status)
+				} else {
+					assert.Equal(t, "Bearer test", r.Header.Get("Authorization"))
+				}
+				w.WriteString(`{"tag_name":"v2","assets":[{"name":"app.zip","id":12}]}`)
+				return w.Result()
+			})
+			client := ReleaseClient{Org: "org", Repo: "app", Auth: auth}
+			client.Init()
+			latest, err := client.GetLatestAsset(false)
+			assert.Equal(t, tc.wantRequests, requests)
+			if tc.status != 200 && tc.wantRequests == 1 {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, "v2", latest.TagName)
+			}
+			raw := "https://github.com/org/app/releases/download/v2/app.zip"
+			resolved, _, err := auth.Resolve(context.Background(), raw, http.DefaultTransport, false, 0, false)
+			require.NoError(t, err)
+			if tc.wantRequests == 2 {
+				assert.Equal(t, "https://api.github.com/repos/org/app/releases/assets/12", resolved)
+			} else {
+				assert.Equal(t, raw, resolved)
+			}
+			assert.Equal(t, tc.wantCalls, calls)
+		})
+	}
+}
