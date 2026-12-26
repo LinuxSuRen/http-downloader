@@ -55,8 +55,13 @@ GH_TOKEN="$(gh auth token)" hd get https://github.com/OWNER/REPO/releases/latest
 ```
 
 版本查询、`hd install` 和 `hd upgrade` 也会使用该令牌。设置令牌后，GitHub Release
-附件通过 GitHub API 下载，不经过下载加速镜像。未设置时，公开下载方式不变。
-只有在信任所有能访问控制台的用户时，才应带令牌运行 `hd web`。
+附件通过 GitHub API 下载，不经过下载加速镜像。
+
+未设置令牌时，CLI 先按原配置匿名访问，包括使用已配置的加速镜像。仅当 GitHub Release
+附件或版本查询返回 404 时，hd 才尝试运行 `gh auth token --hostname github.com`。
+如果本机已登录，hd 会绕过加速镜像，通过 GitHub API 重试一次；否则保留原始 404。
+若不希望首次请求也经过镜像，请按上面的示例显式设置令牌。
+`hd web` 不会自动读取本机 gh 凭据。只有在信任所有能访问控制台的用户时，才应带令牌运行它。
 
 # 功能
 

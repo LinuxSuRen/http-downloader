@@ -23,7 +23,7 @@ import (
 // newInstallCmd returns the install command
 func newInstallCmd(ctx context.Context) (cmd *cobra.Command) {
 	opt := &installOption{
-		downloadOption: newDownloadOption(ctx),
+		downloadOption: newCLIDownloadOption(ctx),
 		execer:         fakeruntime.NewDefaultExecer(),
 	}
 	cmd = &cobra.Command{

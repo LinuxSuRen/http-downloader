@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	fakeruntime "github.com/linuxsuren/go-fake-runtime"
+	"github.com/linuxsuren/http-downloader/pkg"
 )
 
 // PackagingFormat is used for containing config depending on machine
@@ -74,6 +75,7 @@ type HDPackage struct {
 
 // Installer is a tool to install a package
 type Installer struct {
+	ReleaseAuth      *pkg.ReleaseAuth
 	Package          *HDConfig
 	Tar              bool
 	Output           string

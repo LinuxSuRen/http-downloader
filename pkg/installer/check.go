@@ -245,6 +245,7 @@ func (o *Installer) ProviderURLParse(path string, acceptPreRelease bool) (packag
 				if version == "latest" || version == "" {
 					log.Println("try to find the latest version")
 					ghClient := pkg.ReleaseClient{
+						Auth: o.ReleaseAuth,
 						Org:  o.Org,
 						Repo: o.Repo,
 					}

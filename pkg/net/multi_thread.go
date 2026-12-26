@@ -2,6 +2,7 @@ package net
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -251,6 +252,12 @@ func (d *MultiThreadDownloader) Download(targetURL, targetFilePath string, threa
 	if total, rangeSupport, err = DetectSizeWithRoundTripperAndAuth(targetURL, targetFilePath, d.showProgress,
 		d.noProxy, d.insecureSkipVerify, d.roundTripper, d.username, d.password, d.timeout); rangeSupport && err != nil {
 		return
+	}
+	// A missing asset is not a lack of range support. Let the caller switch
+	// credentials instead of repeating the same anonymous request.
+	var failure *DownloadError
+	if errors.As(err, &failure) && failure.StatusCode == http.StatusNotFound {
+		return err
 	}
 
 	if rangeSupport {
