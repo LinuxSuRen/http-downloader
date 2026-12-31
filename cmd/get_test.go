@@ -144,6 +144,7 @@ func TestRunE(t *testing.T) {
 			roundTripper := mhttp.NewMockRoundTripper(ctrl)
 
 			mockRequest, _ := http.NewRequest(http.MethodGet, do.URL, nil)
+			mockRequest.Header.Set("User-Agent", "http-downloader")
 			mockResponse := &http.Response{
 				StatusCode: http.StatusPartialContent,
 				Proto:      "HTTP/1.1",
