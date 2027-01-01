@@ -376,7 +376,7 @@ func (s RepoSource) cachedIndex(ctx context.Context, configDir, indexURL string)
 
 // writeAll drains the reader into a new file
 func writeAll(target string, reader io.Reader) (err error) {
-	file, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+	file, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if err != nil {
 		return
 	}
