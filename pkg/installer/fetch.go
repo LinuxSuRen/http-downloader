@@ -2,14 +2,13 @@ package installer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/go-git/go-git/v5/plumbing/object"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
@@ -188,19 +187,7 @@ func (f *DefaultFetcher) FetchLatestRepo(provider string, branch string,
 				err = nil
 			}
 
-			if head, err = repo.Head(); err == nil {
-				var log object.CommitIter
-				if log, err = repo.Log(&git.LogOptions{From: head.Hash()}); err == nil {
-					var next *object.Commit
-					for next, err = log.Next(); err == nil; next, err = log.Next() {
-						if !strings.HasPrefix(next.Message, "Auto commit by bot, ci skip") {
-							_, _ = fmt.Fprintln(progress, "Last updated", next.Author.When)
-							_, _ = fmt.Fprintln(progress, strings.TrimSpace(next.Message))
-							break
-						}
-					}
-				}
-			}
+			printLastUpdate(repo, progress)
 		} else {
 			err = fmt.Errorf("failed to open git local repository, error: %v", err)
 		}
@@ -227,6 +214,38 @@ func (f *DefaultFetcher) FetchLatestRepo(provider string, branch string,
 		return f.FetchLatestRepo(repoAddr, branch, progress)
 	}
 	return
+}
+
+// printLastUpdate reports the latest meaningful commit when the cache has a
+// complete history. Fetches intentionally use a shallow update, so a cache can
+// legitimately stop at its current tip. In that case walking past the shallow
+// boundary returns plumbing.ErrObjectNotFound and must not make the fetch fail.
+func printLastUpdate(repo *git.Repository, progress io.Writer) {
+	head, err := repo.Head()
+	if err != nil {
+		return
+	}
+
+	commits, err := repo.Log(&git.LogOptions{From: head.Hash()})
+	if err != nil {
+		return
+	}
+
+	for {
+		commit, err := commits.Next()
+		if err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, plumbing.ErrObjectNotFound) {
+				log.Printf("cannot read the hd-home commit history: %v", err)
+			}
+			return
+		}
+
+		if !strings.HasPrefix(commit.Message, "Auto commit by bot, ci skip") {
+			_, _ = fmt.Fprintln(progress, "Last updated", commit.Author.When)
+			_, _ = fmt.Fprintln(progress, strings.TrimSpace(commit.Message))
+			return
+		}
+	}
 }
 
 func makeSureRemote(name, repoAddr string, repo *git.Repository) (err error) {
