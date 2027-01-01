@@ -482,7 +482,7 @@ function recordName(item) {
 function packageActions(item) {
   const link = /^https?:\/\//i.test(item.homepage || '')
     ? `<a class="btn" href="${esc(item.homepage)}" target="_blank" rel="noopener noreferrer">Open link</a>` : '';
-  const install = item.web || !(item.org && item.repo) ? '' : `
+  const install = item.installed || item.web || !(item.org && item.repo) ? '' : `
       <select class="ver" data-org="${esc(item.org)}" data-repo="${esc(item.repo)}" title="Release version, latest by default">
         <option value="">latest</option>
       </select>
@@ -492,7 +492,7 @@ function packageActions(item) {
       ${runAction(recordName(item))}
       <button class="btn" data-action="command" data-name="${esc(recordName(item))}" title="${esc(item.launch_command ? 'Launch command: ' + item.launch_command : 'Set the launch command of the tool')}">Cmd</button>
       <button class="btn" data-action="service" data-name="${esc(recordName(item))}" title="Run this tool as a systemd service">Service</button>
-      <button class="btn" data-action="upgrade" data-name="${esc(recordName(item))}" ${upgradable ? '' : 'disabled'}>Upgrade</button>
+      ${upgradable ? `<button class="btn" data-action="upgrade" data-name="${esc(recordName(item))}">Upgrade</button>` : ''}
       <button class="btn danger" data-action="remove" data-name="${esc(recordName(item))}">Remove</button>` : '';
   return install + record + link;
 }
