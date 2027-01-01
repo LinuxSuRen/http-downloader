@@ -42,6 +42,8 @@ type HTTPDownloader struct {
 	Proxy     string
 	ProxyAuth string
 
+	// Header supplies additional request headers. Set User-Agent to override
+	// the default "http-downloader" or to an empty string to omit it.
 	Header map[string]string
 
 	// PreStart returns false will don't continue
@@ -123,6 +125,7 @@ func (h *HTTPDownloader) DownloadAsStream(writer io.Writer) (err error) {
 		return err
 	}
 
+	req.Header.Set("User-Agent", "http-downloader")
 	for k, v := range h.Header {
 		req.Header.Set(k, v)
 	}
