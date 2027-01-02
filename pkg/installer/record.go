@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/linuxsuren/http-downloader/pkg/common"
 	"github.com/mitchellh/go-homedir"
 	"gopkg.in/yaml.v3"
 )
@@ -71,7 +72,8 @@ func SaveInstalledPackages(tools []InstalledPackage) (err error) {
 		return
 	}
 
-	if err = os.MkdirAll(filepath.Dir(path), 0750); err != nil {
+	dir := filepath.Dir(path)
+	if err = os.MkdirAll(dir, common.PrivateDirMode); err != nil {
 		return
 	}
 
@@ -79,7 +81,18 @@ func SaveInstalledPackages(tools []InstalledPackage) (err error) {
 	if data, err = yaml.Marshal(&installedFile{Tools: tools}); err != nil {
 		return
 	}
-	err = os.WriteFile(path, data, 0644)
+	var file *os.File
+	if file, err = os.CreateTemp(dir, ".hd-installed-*.tmp"); err != nil {
+		return
+	}
+	tempPath := file.Name()
+	_ = file.Close()
+	defer func() { _ = os.Remove(tempPath) }()
+	if err = os.WriteFile(tempPath, data, common.PrivateFileMode); err != nil {
+		return
+	}
+
+	err = replaceInstalledRecord(tempPath, path)
 	return
 }
 
