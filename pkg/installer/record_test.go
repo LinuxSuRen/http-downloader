@@ -51,8 +51,14 @@ func TestRecordInstalledPackage(t *testing.T) {
 	assert.Equal(t, "v1.1.0", tool.Version)
 
 	// the record file is in the expected place
-	_, err = os.Stat(filepath.Join(tmpHome, ".config", "hd-installed.yaml"))
+	recordPath := filepath.Join(tmpHome, ".config", "hd-installed.yaml")
+	info, err := os.Stat(recordPath)
+	if assert.NoError(t, err) {
+		assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	}
+	tempFiles, err := filepath.Glob(filepath.Join(tmpHome, ".config", ".hd-installed-*.tmp"))
 	assert.NoError(t, err)
+	assert.Empty(t, tempFiles)
 
 	// remove the record
 	removed, err := RemoveInstalledPackage("jcli")

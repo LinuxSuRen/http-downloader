@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
+	"github.com/linuxsuren/http-downloader/pkg/common"
 	"github.com/mitchellh/go-homedir"
 	"gopkg.in/yaml.v3"
 )
@@ -71,7 +73,8 @@ func SaveInstalledPackages(tools []InstalledPackage) (err error) {
 		return
 	}
 
-	if err = os.MkdirAll(filepath.Dir(path), 0750); err != nil {
+	dir := filepath.Dir(path)
+	if err = os.MkdirAll(dir, common.PrivateDirMode); err != nil {
 		return
 	}
 
@@ -79,7 +82,48 @@ func SaveInstalledPackages(tools []InstalledPackage) (err error) {
 	if data, err = yaml.Marshal(&installedFile{Tools: tools}); err != nil {
 		return
 	}
-	err = os.WriteFile(path, data, 0644)
+	var file *os.File
+	if file, err = os.CreateTemp(dir, ".hd-installed-*.tmp"); err != nil {
+		return
+	}
+	tempPath := file.Name()
+	defer func() { _ = os.Remove(tempPath) }()
+
+	if err = file.Chmod(common.PrivateFileMode); err != nil {
+		_ = file.Close()
+		return
+	}
+	if _, err = file.Write(data); err != nil {
+		_ = file.Close()
+		return
+	}
+	if err = file.Sync(); err != nil {
+		_ = file.Close()
+		return
+	}
+	if err = file.Close(); err != nil {
+		return
+	}
+
+	if err = os.Rename(tempPath, path); err != nil {
+		if runtime.GOOS != "windows" || !os.IsExist(err) {
+			return
+		}
+		// Windows cannot replace an existing file with Rename. Move the old
+		// record aside while the fully written temporary file is ready, then
+		// restore it if putting the new record into place fails.
+		backupPath := path + ".old"
+		_ = os.Remove(backupPath)
+		if err = os.Rename(path, backupPath); err != nil {
+			return
+		}
+		err = os.Rename(tempPath, path)
+		if err != nil {
+			_ = os.Rename(backupPath, path)
+			return
+		}
+		_ = os.Remove(backupPath)
+	}
 	return
 }
 
