@@ -87,6 +87,16 @@ func TestSaveInstalledPackagesErrors(t *testing.T) {
 	t.Setenv("HOME", blockedHome)
 	assert.Error(t, SaveInstalledPackages(nil))
 
+	// A non-writable config directory prevents the temporary record from
+	// being created after the directory itself already exists.
+	readOnlyHome := t.TempDir()
+	readOnlyConfig := filepath.Join(readOnlyHome, ".config")
+	assert.NoError(t, os.MkdirAll(readOnlyConfig, 0700))
+	assert.NoError(t, os.Chmod(readOnlyConfig, 0500))
+	t.Cleanup(func() { _ = os.Chmod(readOnlyConfig, 0700) })
+	t.Setenv("HOME", readOnlyHome)
+	assert.Error(t, SaveInstalledPackages(nil))
+
 	// A directory at the record path makes the final atomic replacement fail.
 	validHome := t.TempDir()
 	t.Setenv("HOME", validHome)

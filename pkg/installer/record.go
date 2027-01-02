@@ -86,10 +86,7 @@ func SaveInstalledPackages(tools []InstalledPackage) (err error) {
 		return
 	}
 	tempPath := file.Name()
-	if err = file.Close(); err != nil {
-		_ = os.Remove(tempPath)
-		return
-	}
+	_ = file.Close()
 	defer func() { _ = os.Remove(tempPath) }()
 	if err = os.WriteFile(tempPath, data, common.PrivateFileMode); err != nil {
 		return
