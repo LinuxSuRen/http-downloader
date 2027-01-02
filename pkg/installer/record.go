@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"github.com/linuxsuren/http-downloader/pkg/common"
 	"github.com/mitchellh/go-homedir"
@@ -105,25 +104,7 @@ func SaveInstalledPackages(tools []InstalledPackage) (err error) {
 		return
 	}
 
-	if err = os.Rename(tempPath, path); err != nil {
-		if runtime.GOOS != "windows" || !os.IsExist(err) {
-			return
-		}
-		// Windows cannot replace an existing file with Rename. Move the old
-		// record aside while the fully written temporary file is ready, then
-		// restore it if putting the new record into place fails.
-		backupPath := path + ".old"
-		_ = os.Remove(backupPath)
-		if err = os.Rename(path, backupPath); err != nil {
-			return
-		}
-		err = os.Rename(tempPath, path)
-		if err != nil {
-			_ = os.Rename(backupPath, path)
-			return
-		}
-		_ = os.Remove(backupPath)
-	}
+	err = replaceInstalledRecord(tempPath, path)
 	return
 }
 
