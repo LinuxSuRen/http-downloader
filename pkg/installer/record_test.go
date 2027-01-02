@@ -74,3 +74,27 @@ func TestRecordInstalledPackage(t *testing.T) {
 	_, err = RemoveInstalledPackage("non-exist")
 	assert.Error(t, err)
 }
+
+func TestSaveInstalledPackagesErrors(t *testing.T) {
+	oldHome := homedir.DisableCache
+	homedir.DisableCache = true
+	t.Cleanup(func() { homedir.DisableCache = oldHome })
+
+	// A file in place of HOME prevents the private config directory from
+	// being created.
+	blockedHome := filepath.Join(t.TempDir(), "home")
+	assert.NoError(t, os.WriteFile(blockedHome, nil, 0600))
+	t.Setenv("HOME", blockedHome)
+	assert.Error(t, SaveInstalledPackages(nil))
+
+	// A directory at the record path makes the final atomic replacement fail.
+	validHome := t.TempDir()
+	t.Setenv("HOME", validHome)
+	recordPath := filepath.Join(validHome, ".config", "hd-installed.yaml")
+	assert.NoError(t, os.MkdirAll(filepath.Dir(recordPath), 0700))
+	assert.NoError(t, os.Mkdir(recordPath, 0700))
+	assert.Error(t, SaveInstalledPackages(nil))
+	tempFiles, err := filepath.Glob(filepath.Join(validHome, ".config", ".hd-installed-*.tmp"))
+	assert.NoError(t, err)
+	assert.Empty(t, tempFiles)
+}
